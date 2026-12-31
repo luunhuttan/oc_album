@@ -4,16 +4,20 @@
 
 :root,
 [data-theme="dark"] {
-  --bg: 13 13 13;
-  --fg: 255 255 255;
-  --accent: 236 231 220;
-  --accent-fg: 13 13 13;
+  --bg: 12 11 10;
+  --surface: 22 20 18;
+  --fg: 245 241 234;
+  --muted: 168 160 148;
+  --accent: 237 229 214;
+  --accent-fg: 18 16 14;
 }
 [data-theme="paper"] {
-  --bg: 245 242 235;
-  --fg: 17 17 17;
-  --accent: 17 17 17;
-  --accent-fg: 245 242 235;
+  --bg: 244 241 234;
+  --surface: 252 250 246;
+  --fg: 28 25 23;
+  --muted: 112 104 95;
+  --accent: 28 25 23;
+  --accent-fg: 248 245 239;
 }
 
 html {
@@ -25,10 +29,39 @@ html {
 body {
   font-family: var(--font-sans), system-ui, sans-serif;
   min-height: 100svh;
+  transition: background-color 220ms ease, color 220ms ease;
+}
+::selection {
+  background: rgb(var(--accent));
+  color: rgb(var(--accent-fg));
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
 .no-scrollbar {
   scrollbar-width: none;
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-fade-in {
+  animation: fadeIn 180ms ease-out both;
+}
+.animate-slide-up {
+  animation: slideUp 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }

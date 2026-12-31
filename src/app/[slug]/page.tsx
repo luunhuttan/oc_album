@@ -1,15 +1,14 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
-import { albums } from "@/config/albums";
-import { cookieName, getAlbum, hasAccess } from "@/lib/drive";
+import { cookieName, getAlbum, getAlbumConfig, hasAccess } from "@/lib/drive";
 import Gallery from "./Gallery";
 import Unlock from "./Unlock";
 
 export const dynamic = "force-dynamic";
 
-export function generateMetadata({ params }: { params: { slug: string } }): Metadata {
-  const a = albums[params.slug];
+export async function generateMetadata({ params }: { params: { slug: string } }): Promise<Metadata> {
+  const a = await getAlbumConfig(params.slug);
   if (!a) return {};
   return {
     title: `${a.title} · Ốc Photography`,
@@ -22,10 +21,10 @@ export function generateMetadata({ params }: { params: { slug: string } }): Meta
 }
 
 export default async function AlbumPage({ params }: { params: { slug: string } }) {
-  const cfg = albums[params.slug];
+  const cfg = await getAlbumConfig(params.slug);
   if (!cfg) notFound();
 
-  const ok = hasAccess(params.slug, cookies().get(cookieName(params.slug))?.value);
+  const ok = await hasAccess(params.slug, cookies().get(cookieName(params.slug))?.value);
   if (!ok) return <Unlock slug={params.slug} title={cfg.title} />;
 
   let data;

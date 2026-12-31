@@ -9,20 +9,25 @@ const sans = Be_Vietnam_Pro({
 });
 const serif = Cormorant_Garamond({
   subsets: ["vietnamese", "latin"],
-  weight: ["400", "500"],
-  style: ["italic"],
+  weight: ["400", "500", "600"],
+  style: ["normal", "italic"],
   variable: "--font-serif",
 });
 
 export const metadata: Metadata = {
   title: "Ốc Photography · Client Gallery",
+  icons: { icon: "/icon.svg" },
   robots: { index: false, follow: false },
 };
-export const viewport: Viewport = { themeColor: "#0d0d0d", width: "device-width", initialScale: 1 };
+export const viewport: Viewport = { themeColor: "#0c0b0a", width: "device-width", initialScale: 1 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="vi" data-theme="dark" className={`${sans.variable} ${serif.variable}`} suppressHydrationWarning>
+      <head>
+        <link rel="preconnect" href="https://lh3.googleusercontent.com" />
+        <link rel="dns-prefetch" href="https://lh3.googleusercontent.com" />
+      </head>
       <body className="bg-bg text-fg antialiased">{children}</body>
     </html>
   );

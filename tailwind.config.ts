@@ -8,7 +8,9 @@ const config: Config = {
     extend: {
       colors: {
         bg: v("bg"),
+        surface: v("surface"),
         fg: v("fg"),
+        muted: v("muted"),
         accent: v("accent"),
         "accent-fg": v("accent-fg"),
       },

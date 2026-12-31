@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
-import { albums } from "@/config/albums";
+import { getAlbumConfig } from "@/lib/drive";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(_: Request, { params }: { params: { slug: string } }) {
-  const a = albums[params.slug];
+  const a = await getAlbumConfig(params.slug);
   if (!a) return new NextResponse("Not found", { status: 404 });
   const icon = (s: number) => ({
     src: `/api/icon/${params.slug}?s=${s}`,
