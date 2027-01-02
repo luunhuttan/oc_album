@@ -1,5 +1,5 @@
 "use client";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -19,6 +19,8 @@ import {
   SquarePlus,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { mediaUrl, proxyMediaUrl, SESSIONS, sessionOf, type AlbumData, type MediaFile } from "@/lib/types";
@@ -52,6 +54,21 @@ const QUICK_NOTES = ["Xoá người nền", "Làm sáng da nhẹ", "Chỉnh gọ
 const MAX_DECODED_CACHE = 24;
 const SLIDE_GAP = 24;
 const SLIDE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+type GridZoom = 0 | 1 | 2 | 3;
+// Số cột theo [mobile, tablet, desktop] cho từng mức thu phóng kiểu iPhone Photos
+const GRID_COLS: Record<GridZoom, [number, number, number]> = {
+  0: [5, 6, 8],
+  1: [3, 4, 5],
+  2: [2, 3, 3],
+  3: [1, 2, 2],
+};
+const GRID_GAP_PX: Record<GridZoom, [number, number]> = {
+  0: [2, 4],
+  1: [4, 6],
+  2: [6, 8],
+  3: [8, 12],
+};
+const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 const nf = new Intl.NumberFormat("vi-VN");
 const downloadUrl = (slug: string, id: string) => `/api/download/${id}?a=${encodeURIComponent(slug)}`;
 
@@ -143,9 +160,313 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
   const [shareOpen, setShareOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
+  const [showDock, setShowDock] = useState(false);
+  const [zoom, setZoom] = useState<GridZoom>(1);
+  const [hiResTiles, setHiResTiles] = useState(false);
+  const [zoomHud, setZoomHud] = useState<string | null>(null);
+  const bp = useBreakpoint();
+  const cols = GRID_COLS[zoom][bp];
+  const gapPx = bp === 0 ? GRID_GAP_PX[zoom][0] : GRID_GAP_PX[zoom][1];
+  const bpRef = useRef(bp);
+  bpRef.current = bp;
+  const zoomRef = useRef<GridZoom>(zoom);
+  zoomRef.current = zoom;
   const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
   const loaded = useRef(false);
+  const heroRef = useRef<HTMLElement>(null);
+  const gridRef = useRef<HTMLElement>(null);
+  const gridWidth = useInnerWidth(gridRef);
+  const flipRef = useRef<{
+    before: Map<string, { left: number; top: number; width: number; height: number }>;
+    anchor: { id: string; top: number } | null;
+    dir: -1 | 1;
+  } | null>(null);
+  const runningAnimsRef = useRef<Animation[]>([]);
+  const hudTimerRef = useRef<number | null>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+
+  // Chỉ nâng ảnh lưới lên 800px sau khi hiệu ứng FLIP đáp xong để giữ trọn 60-120fps
+  useEffect(() => {
+    if (zoom < 2) {
+      setHiResTiles(false);
+      return;
+    }
+    const id = window.setTimeout(() => setHiResTiles(true), 420);
+    return () => window.clearTimeout(id);
+  }, [zoom]);
+
+  const stepZoom = useCallback((delta: -1 | 1, focusX?: number, focusY?: number) => {
+    const prev = zoomRef.current;
+    const next = Math.max(0, Math.min(3, prev + delta)) as GridZoom;
+    if (next === prev) return;
+
+    const root = gridRef.current;
+    if (root) {
+      const vh = window.innerHeight;
+      const fx = focusX ?? window.innerWidth * 0.5;
+      const fy = focusY ?? vh * 0.45;
+      const before = new Map<string, { left: number; top: number; width: number; height: number }>();
+      let anchor: { id: string; top: number } | null = null;
+      let bestDist = Infinity;
+
+      // Đọc toạ độ thực trên màn hình (gồm cả scale lúc đang chụm tay/trackpad hoặc đang bay giữa chừng)
+      const nodes = root.querySelectorAll<HTMLElement>("[data-flip]");
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const r = node.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (r.bottom < -vh * 1.2 || r.top > vh * 2.2) continue;
+        const key = node.dataset.flip;
+        if (key) before.set(key, { left: r.left, top: r.top, width: r.width, height: r.height });
+        const pid = node.dataset.pid;
+        if (pid && r.bottom >= 0 && r.top <= vh) {
+          const dist = Math.hypot((r.left + r.right) / 2 - fx, (r.top + r.bottom) / 2 - fy);
+          if (dist < bestDist) {
+            bestDist = dist;
+            anchor = { id: pid, top: r.top };
+          }
+        }
+      }
+
+      // Huỷ animation cũ + trả khung ngoài về scale(1) ngay sau khi đã chụp vị trí thật
+      for (const anim of runningAnimsRef.current) anim.cancel();
+      runningAnimsRef.current = [];
+      root.style.transition = "";
+      root.style.transform = "";
+      root.style.transformOrigin = "";
+
+      flipRef.current = { before, anchor, dir: delta };
+    }
+
+    zoomRef.current = next;
+    const nextCols = GRID_COLS[next][bpRef.current];
+    setZoomHud(`${nextCols} cột`);
+    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => setZoomHud(null), 900);
+    setZoom(next);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+      for (const anim of runningAnimsRef.current) anim.cancel();
+    };
+  }, []);
+
+  // FLIP từng khung ảnh & tiêu đề buổi bằng GPU (translate3d + scale) mượt kiểu iPhone Photos
+  useIsoLayoutEffect(() => {
+    const snap = flipRef.current;
+    if (!snap) return;
+    flipRef.current = null;
+    const root = gridRef.current;
+    if (!root) return;
+
+    if (snap.anchor) {
+      const safeId =
+        typeof CSS !== "undefined" && CSS.escape
+          ? CSS.escape(snap.anchor.id)
+          : snap.anchor.id.replace(/"/g, '\\"');
+      const anchorEl = root.querySelector<HTMLElement>(`[data-pid="${safeId}"]`);
+      if (anchorEl) {
+        const deltaY = anchorEl.getBoundingClientRect().top - snap.anchor.top;
+        if (Math.abs(deltaY) > 1) {
+          window.scrollTo({ top: Math.max(0, window.scrollY + deltaY), behavior: "instant" as ScrollBehavior });
+        }
+      }
+    }
+
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+
+    // Gom toàn bộ phép đo vào 1 lượt đọc trước khi phát animation (tránh layout thrashing)
+    const vh = window.innerHeight;
+    const pending: { el: HTMLElement; keyframes: Keyframe[] }[] = [];
+    const nodes = root.querySelectorAll<HTMLElement>("[data-flip]");
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      const key = el.dataset.flip;
+      if (!key) continue;
+      const after = el.getBoundingClientRect();
+      if (after.width === 0 || after.height === 0) continue;
+      if (after.bottom < -120 || after.top > vh + 120) continue;
+
+      const prev = snap.before.get(key);
+      const isTile = Boolean(el.dataset.pid);
+      if (prev) {
+        const dx = prev.left - after.left;
+        const dy = prev.top - after.top;
+        if (isTile) {
+          const sx = prev.width / after.width;
+          const sy = prev.height / after.height;
+          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.005 && Math.abs(sy - 1) < 0.005) {
+            continue;
+          }
+          pending.push({
+            el,
+            keyframes: [
+              { transformOrigin: "0 0", transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})` },
+              { transformOrigin: "0 0", transform: "translate3d(0, 0, 0) scale(1, 1)" },
+            ],
+          });
+        } else if (Math.abs(dy) >= 0.5) {
+          pending.push({
+            el,
+            keyframes: [
+              { transform: `translate3d(0, ${dy}px, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ],
+          });
+        }
+      } else if (isTile) {
+        pending.push({
+          el,
+          keyframes: [
+            { opacity: 0, transform: `scale(${snap.dir < 0 ? 1.08 : 0.92})` },
+            { opacity: 1, transform: "scale(1)" },
+          ],
+        });
+      }
+    }
+
+    const anims: Animation[] = [];
+    for (let i = 0; i < pending.length; i++) {
+      const { el, keyframes } = pending[i];
+      if (typeof el.animate !== "function") continue;
+      const anim = el.animate(keyframes, { duration: 400, easing: SLIDE_EASE });
+      anims.push(anim);
+    }
+    runningAnimsRef.current = anims;
+  }, [zoom]);
+
+  // Chụm/tách 2 ngón tay trên điện thoại & trackpad (Ctrl + wheel) có co giãn bám ngón liên tục
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+
+    let pinchRefDist = 0;
+    let wheelAcc = 0;
+    let wheelResetTimer = 0;
+    let wheelCooldownUntil = 0;
+
+    const springReset = () => {
+      if (!el.style.transform) return;
+      el.style.transition = `transform 200ms ${SLIDE_EASE}`;
+      el.style.transform = "";
+      window.setTimeout(() => {
+        if (!pinchRefDist && wheelAcc === 0) {
+          el.style.transition = "";
+          el.style.transformOrigin = "";
+        }
+      }, 210);
+    };
+
+    const distOf = (t: TouchList) =>
+      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      pinchRefDist = distOf(e.touches);
+      const rect = el.getBoundingClientRect();
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+      el.style.transformOrigin = `${Math.max(0, midX)}px ${Math.max(0, midY)}px`;
+      el.style.transition = "none";
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || !pinchRefDist) return;
+      e.preventDefault();
+      const d = distOf(e.touches);
+      const ratio = d / pinchRefDist;
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      if (ratio >= 1.22) {
+        pinchRefDist = d;
+        stepZoom(1, midX, midY);
+        return;
+      }
+      if (ratio <= 0.82) {
+        pinchRefDist = d;
+        stepZoom(-1, midX, midY);
+        return;
+      }
+      const previewScale = Math.max(0.92, Math.min(1.08, 1 + (ratio - 1) * 0.35));
+      el.style.transform = `scale(${previewScale})`;
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2 && pinchRefDist) {
+        pinchRefDist = 0;
+        springReset();
+      }
+    };
+
+    const onGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const now = performance.now();
+      if (now < wheelCooldownUntil) return;
+      if (wheelAcc === 0) {
+        const rect = el.getBoundingClientRect();
+        el.style.transformOrigin = `${Math.max(0, e.clientX - rect.left)}px ${Math.max(0, e.clientY - rect.top)}px`;
+        el.style.transition = "none";
+      }
+      wheelAcc += e.deltaY;
+      window.clearTimeout(wheelResetTimer);
+      wheelResetTimer = window.setTimeout(() => {
+        wheelAcc = 0;
+        springReset();
+      }, 180);
+
+      if (wheelAcc <= -34) {
+        wheelAcc = 0;
+        wheelCooldownUntil = now + 320;
+        stepZoom(1, e.clientX, e.clientY);
+        return;
+      }
+      if (wheelAcc >= 34) {
+        wheelAcc = 0;
+        wheelCooldownUntil = now + 320;
+        stepZoom(-1, e.clientX, e.clientY);
+        return;
+      }
+      const previewScale = Math.max(0.9, Math.min(1.1, 1 - (wheelAcc / 34) * 0.085));
+      el.style.transform = `scale(${previewScale})`;
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    el.addEventListener("gesturestart", onGesture);
+    el.addEventListener("gesturechange", onGesture);
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      window.clearTimeout(wheelResetTimer);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      el.removeEventListener("gesturestart", onGesture);
+      el.removeEventListener("gesturechange", onGesture);
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [stepZoom]);
+
+  // Chỉ hiện thanh nổi ở đáy khi đã cuộn qua ảnh bìa để không che thanh thư mục
+  useEffect(() => {
+    const el = heroRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      (entries) => setShowDock((entries[0]?.intersectionRatio ?? 1) < 0.35),
+      { threshold: [0, 0.35, 1] }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   // Phát hiện đã mở từ shortcut màn hình chính hoặc Chrome cho phép cài 1 chạm
   useEffect(() => {
@@ -269,15 +590,16 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
     if (!hasMore) return;
     const el = sentinelRef.current;
     if (!el) return;
+    const batch = zoom === 0 ? PAGE_SIZE * 2 : PAGE_SIZE;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) setLimit((n) => Math.min(visible.length, n + PAGE_SIZE));
+        if (entries[0]?.isIntersecting) setLimit((n) => Math.min(visible.length, n + batch));
       },
-      { rootMargin: "400px" }
+      { rootMargin: "600px" }
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [hasMore, limit, visible.length]);
+  }, [hasMore, limit, visible.length, zoom]);
 
   // gom theo buổi trong 1 lượt duyệt
   const sections = useMemo(() => {
@@ -326,7 +648,7 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
   return (
     <div className="pb-32">
       {/* ---------------- HERO ---------------- */}
-      <header className="relative flex h-[90svh] min-h-[540px] w-full flex-col justify-between overflow-hidden bg-[#0c0b0a] text-white">
+      <header ref={heroRef} className="relative flex h-[100svh] min-h-[560px] w-full flex-col justify-between overflow-hidden bg-[#0c0b0a] text-white">
         {cover && (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -340,15 +662,15 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
             fetchPriority="high"
           />
         )}
-        {/* Lớp phủ tối giúp chữ trắng luôn nổi rõ */}
-        <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/15 to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 h-3/4 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
+        {/* Lớp phủ tối giúp chữ trắng luôn đạt độ tương phản cao trên mọi ảnh bìa */}
+        <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-black/20 to-transparent" />
+        <div className="absolute inset-x-0 bottom-0 h-4/5 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
 
         {/* Top bar */}
         <div className="relative mx-auto flex w-full max-w-[1600px] items-center justify-between gap-3 px-5 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-8">
           <a
             href="https://ocphotography.vn/"
-            className="text-sm font-bold tracking-[0.04em] text-white/95 transition-opacity hover:opacity-75 sm:text-base"
+            className="inline-flex min-h-11 items-center text-sm font-bold tracking-[0.04em] text-white/95 transition-opacity hover:opacity-75 sm:text-base"
           >
             Ốc Photography
           </a>
@@ -358,17 +680,17 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
               type="button"
               onClick={() => setShareOpen(true)}
               aria-label="Chia sẻ album"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/30 bg-black/30 backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/30 bg-black/35 backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/55 active:scale-95"
             >
-              <Share2 size={14} />
+              <Share2 size={15} aria-hidden="true" />
             </button>
             {!isStandalone && (
               <button
                 type="button"
                 onClick={handleInstallClick}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/35 bg-black/30 px-3.5 py-2 text-xs font-semibold tracking-wide backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
+                className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/35 bg-black/35 px-3.5 py-2 text-xs font-semibold tracking-wide backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/55 active:scale-95"
               >
-                <Smartphone size={13} />
+                <Smartphone size={14} aria-hidden="true" />
                 Lưu ra màn hình
               </button>
             )}
@@ -376,59 +698,96 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
         </div>
 
         {/* Editorial hero copy */}
-        <div className="relative mx-auto w-full max-w-[1600px] px-5 pb-8 sm:px-8 sm:pb-12">
+        <div className="relative mx-auto w-full max-w-[1600px] px-5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-8 sm:pb-12">
           <div className="max-w-3xl">
-            <div className="flex items-center gap-3 text-[11px] font-semibold uppercase tracking-[0.26em] text-white/75">
+            <div className="flex items-center gap-3 text-[11px] font-semibold uppercase tracking-[0.26em] text-white/80">
               <span>Ốc Photography</span>
-              <span className="h-px w-8 bg-white/40" />
+              <span className="h-px w-8 bg-white/45" aria-hidden="true" />
             </div>
             <p className="mt-2 font-serif text-2xl italic leading-snug text-white/90 sm:text-3xl">{meta.subtitle}</p>
-            <h1 className="mt-2 font-serif text-5xl font-medium uppercase leading-[1.03] tracking-[0.04em] text-white sm:text-7xl">
+            <h1 className="mt-2 text-balance font-serif text-5xl font-medium uppercase leading-[1.03] tracking-[0.04em] text-white sm:text-7xl">
               {meta.title}
             </h1>
-            <p className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium tracking-wide text-white/80 sm:text-sm">
+            <p className="mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium tracking-wide text-white/85 sm:text-sm">
               {[formatDisplayDate(meta.date), meta.location, `${nf.format(total)} ảnh`, "xếp theo giờ chụp"]
                 .filter(Boolean)
                 .map((part, i) => (
                   <span key={i} className="inline-flex items-center gap-2.5">
-                    {i > 0 && <span className="h-1 w-1 rounded-full bg-white/45" />}
+                    {i > 0 && <span className="h-1 w-1 rounded-full bg-white/50" aria-hidden="true" />}
                     {part}
                   </span>
                 ))}
             </p>
           </div>
 
-          <div className="mt-7 flex items-center justify-between">
+          <div className="mt-7 flex flex-wrap items-center gap-2.5">
             <a
               href="#grid"
-              className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-xs font-semibold tracking-wide text-[#12100e] shadow-lg transition-transform hover:scale-[1.02]"
+              className="inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-6 py-2.5 text-sm font-semibold tracking-wide text-[#12100e] shadow-lg transition-transform hover:scale-[1.02] active:scale-[0.98]"
             >
-              Xem bộ ảnh <ChevronDown size={15} />
+              Xem bộ ảnh <ChevronDown size={16} aria-hidden="true" />
             </a>
+            <button
+              type="button"
+              onClick={() => setDl({ title: "Tải cả album", ids: files.map((f) => f.id) })}
+              className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/30 bg-black/35 px-5 py-2.5 text-sm font-semibold tracking-wide text-white backdrop-blur-md transition-colors hover:border-white/75 hover:bg-black/55 active:scale-[0.98]"
+            >
+              <Download size={15} aria-hidden="true" /> Tải album
+            </button>
           </div>
         </div>
       </header>
 
       {/* ---------------- TABS ---------------- */}
-      <div id="grid" className="sticky top-0 z-30 border-b border-fg/[0.08] bg-bg/95">
+      <div id="grid" className="sticky top-0 z-30 border-b border-fg/10 bg-bg/95">
         <div className="mx-auto max-w-[1600px]">
-          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto whitespace-nowrap px-5 py-3 sm:px-8">
-            <Pill active={group === null && !onlySel} onClick={() => { pickGroup(null); setOnlySel(false); }}>
-              Tất cả <Num>{total}</Num>
-            </Pill>
-            {groups
-              .filter(() => groups.length > 1 || groups[0]?.key !== "")
-              .map((g) => (
-                <Pill key={g.key || "root"} active={group === g.key} onClick={() => pickGroup(g.key)}>
-                  {g.name} <Num>{g.count}</Num>
-                </Pill>
-              ))}
+          <div className="flex items-center gap-2 px-4 py-2.5 sm:px-8 sm:py-3">
+            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap pr-6 [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)]">
+              <Pill active={group === null && !onlySel} onClick={() => { pickGroup(null); setOnlySel(false); }}>
+                Tất cả <Num>{total}</Num>
+              </Pill>
+              {groups
+                .filter(() => groups.length > 1 || groups[0]?.key !== "")
+                .map((g) => (
+                  <Pill key={g.key || "root"} active={group === g.key} onClick={() => pickGroup(g.key)}>
+                    {g.name} <Num>{g.count}</Num>
+                  </Pill>
+                ))}
+            </div>
+            <div className="h-5 w-px shrink-0 bg-fg/15" aria-hidden="true" />
+            <div className="hidden shrink-0 items-center rounded-full border border-fg/15 bg-surface/75 p-0.5 sm:inline-flex" role="group" aria-label="Thu phóng khung ảnh">
+              <button
+                type="button"
+                onClick={() => stepZoom(-1)}
+                disabled={zoom === 0}
+                aria-label="Thu nhỏ khung ảnh"
+                title="Thu nhỏ khung ảnh (nhiều cột hơn)"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-fg/85 transition-colors hover:bg-fg/10 hover:text-fg disabled:opacity-30"
+              >
+                <ZoomOut size={15} aria-hidden="true" />
+              </button>
+              <span className="min-w-[2.5rem] text-center text-[11px] font-semibold tabular-nums text-muted">
+                {cols} cột
+              </span>
+              <button
+                type="button"
+                onClick={() => stepZoom(1)}
+                disabled={zoom === 3}
+                aria-label="Phóng to khung ảnh"
+                title="Phóng to khung ảnh (ảnh lớn hơn)"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-fg/85 transition-colors hover:bg-fg/10 hover:text-fg disabled:opacity-30"
+              >
+                <ZoomIn size={15} aria-hidden="true" />
+              </button>
+            </div>
             <Pill active={onlySel} onClick={() => setOnlySel((v) => !v)}>
-              <Heart size={13} className={onlySel ? "fill-current" : "text-rose-500"} /> Đã chọn <Num>{sel.size}</Num>
+              <Heart size={14} aria-hidden="true" className={onlySel ? "fill-current" : "text-rose-500"} />
+              <span>Đã chọn</span>
+              <Num>{sel.size}</Num>
             </Pill>
           </div>
           {activeGroup && activeGroup.subs.length > 0 && (
-            <div className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap border-t border-fg/[0.06] px-5 py-2.5 sm:px-8">
+            <div className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap border-t border-fg/[0.08] px-4 py-2 sm:px-8 sm:py-2.5">
               <Pill small active={sub === null} onClick={() => setSub(null)}>
                 Tất cả <Num>{activeGroup.count}</Num>
               </Pill>
@@ -469,14 +828,42 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
         )}
 
         {/* ---------------- SESSIONS + MASONRY ---------------- */}
-        <main className="px-1 pt-2 sm:px-4">
+        {sections.length > 0 && (
+          <div className="flex items-center justify-between gap-2 px-4 pt-3 sm:hidden">
+            <span className="text-[11px] text-muted">Chụm 2 ngón để thu phóng khung ảnh</span>
+            <div className="inline-flex shrink-0 items-center rounded-full border border-fg/15 bg-surface/80 p-0.5" role="group" aria-label="Thu phóng khung ảnh">
+              <button
+                type="button"
+                onClick={() => stepZoom(-1)}
+                disabled={zoom === 0}
+                aria-label="Thu nhỏ khung ảnh"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-fg/90 active:bg-fg/15 disabled:opacity-30"
+              >
+                <ZoomOut size={14} aria-hidden="true" />
+              </button>
+              <span className="min-w-[2.25rem] text-center text-[11px] font-semibold tabular-nums text-muted">
+                {cols} cột
+              </span>
+              <button
+                type="button"
+                onClick={() => stepZoom(1)}
+                disabled={zoom === 3}
+                aria-label="Phóng to khung ảnh"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-fg/90 active:bg-fg/15 disabled:opacity-30"
+              >
+                <ZoomIn size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+        <main ref={gridRef} className="px-1 pt-2 sm:px-4">
           {renderedSections.map(({ label, items, total: secTotal, start, end }) => (
             <section
               key={label}
               className="pt-7 first:pt-4"
               style={{ contentVisibility: "auto", containIntrinsicSize: "auto 900px" }}
             >
-              <div className="mb-3.5 flex items-center gap-3 px-4 sm:px-4">
+              <div data-flip={`sec-${label}`} className="mb-3.5 flex items-center gap-3 px-4 sm:px-4">
                 <h2 className="shrink-0 text-xs font-extrabold uppercase tracking-[0.18em]">Buổi {label}</h2>
                 <span className="shrink-0 rounded-full border border-fg/12 bg-surface px-2.5 py-0.5 text-[11px] tabular-nums text-muted">
                   {start} – {end}
@@ -484,7 +871,19 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
                 <div className="h-px flex-1 bg-fg/10" />
                 <span className="shrink-0 text-xs tabular-nums text-muted">{nf.format(secTotal)} ảnh</span>
               </div>
-              <Masonry slug={slug} items={items} sel={sel} notes={notes} onToggle={toggle} onOpen={openById} />
+              <Masonry
+                slug={slug}
+                items={items}
+                cols={cols}
+                containerWidth={gridWidth}
+                gapPx={gapPx}
+                tileWidth={hiResTiles ? 800 : 400}
+                compact={zoom === 0}
+                sel={sel}
+                notes={notes}
+                onToggle={toggle}
+                onOpen={openById}
+              />
             </section>
           ))}
           {hasMore && (
@@ -507,14 +906,35 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
         </main>
       </div>
 
+      {zoomHud && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-fade-in pointer-events-none fixed left-1/2 top-20 z-40 -translate-x-1/2 rounded-full border border-white/20 bg-black/80 px-4 py-1.5 text-xs font-semibold tabular-nums text-white shadow-lg"
+        >
+          {zoomHud}
+        </div>
+      )}
+
       {/* ---------------- FLOATING BOTTOM DOCK ---------------- */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2">
-        <div className="pointer-events-auto mx-auto flex max-w-md items-center gap-1.5 rounded-full border border-fg/15 bg-surface/95 p-1.5 shadow-[0_14px_40px_-8px_rgba(0,0,0,0.45)]">
+      <div
+        className={`pointer-events-none fixed inset-x-0 bottom-0 z-40 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 transition-all duration-200 ease-out motion-reduce:transition-none ${
+          showDock ? "translate-y-0 opacity-100" : "translate-y-24 opacity-0"
+        }`}
+        aria-hidden={!showDock}
+      >
+        <div
+          className={`mx-auto flex max-w-md items-center gap-1.5 rounded-full border border-fg/15 bg-surface/95 p-1.5 shadow-[0_14px_40px_-8px_rgba(0,0,0,0.55)] ${
+            showDock ? "pointer-events-auto" : "pointer-events-none"
+          }`}
+        >
           <button
+            type="button"
+            tabIndex={showDock ? 0 : -1}
             onClick={() => setPanel(true)}
-            className="flex flex-[1.2] items-center justify-center gap-2 whitespace-nowrap rounded-full px-4 py-3 text-sm font-semibold transition-colors hover:bg-fg/[0.06]"
+            className="flex min-h-11 flex-[1.2] items-center justify-center gap-2 whitespace-nowrap rounded-full px-4 py-2.5 text-sm font-semibold transition-colors hover:bg-fg/[0.07] active:scale-[0.98]"
           >
-            <Heart size={16} className={sel.size ? "fill-rose-500 text-rose-500" : "text-muted"} />
+            <Heart size={16} aria-hidden="true" className={sel.size ? "fill-rose-500 text-rose-500" : "text-muted"} />
             {sel.size ? (
               <span className="tabular-nums">
                 Chọn chỉnh ({nf.format(sel.size)}){noteCount ? ` · ${noteCount} note` : ""}
@@ -524,10 +944,12 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
             )}
           </button>
           <button
+            type="button"
+            tabIndex={showDock ? 0 : -1}
             onClick={() => setDl({ title: "Tải cả album", ids: files.map((f) => f.id) })}
-            className="flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-accent px-5 py-3 text-sm font-semibold text-accent-fg transition-opacity hover:opacity-90"
+            className="flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-opacity hover:opacity-90 active:scale-[0.98]"
           >
-            <Download size={16} /> Tải album
+            <Download size={16} aria-hidden="true" /> Tải album
           </button>
         </div>
       </div>
@@ -592,13 +1014,15 @@ function Pill({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
-      className={`flex shrink-0 items-center gap-1.5 rounded-full border font-semibold transition-colors ${
-        small ? "px-3.5 py-1.5 text-xs" : "px-4 py-2 text-[13px]"
+      className={`flex shrink-0 items-center gap-1.5 rounded-full border font-semibold transition-colors active:scale-[0.98] ${
+        small ? "min-h-9 px-3.5 py-1.5 text-xs" : "min-h-10 px-4 py-2 text-[13px]"
       } ${
         active
           ? "border-accent bg-accent text-accent-fg shadow-sm"
-          : "border-fg/15 bg-surface/60 text-fg/85 hover:border-fg/40 hover:text-fg"
+          : "border-fg/15 bg-surface/75 text-fg/90 hover:border-fg/40 hover:text-fg"
       }`}
     >
       {children}
@@ -606,15 +1030,15 @@ function Pill({
   );
 }
 const Num = ({ children }: { children: React.ReactNode }) => (
-  <span className="font-medium tabular-nums opacity-55">{children}</span>
+  <span className="font-medium tabular-nums opacity-70">{children}</span>
 );
 
-function useCols() {
-  const [cols, setCols] = useState(3);
+function useBreakpoint(): 0 | 1 | 2 {
+  const [bp, setBp] = useState<0 | 1 | 2>(0);
   useEffect(() => {
     const sm = window.matchMedia("(min-width: 640px)");
     const lg = window.matchMedia("(min-width: 1024px)");
-    const update = () => setCols(lg.matches ? 5 : sm.matches ? 4 : 3);
+    const update = () => setBp(lg.matches ? 2 : sm.matches ? 1 : 0);
     update();
     sm.addEventListener("change", update);
     lg.addEventListener("change", update);
@@ -623,12 +1047,35 @@ function useCols() {
       lg.removeEventListener("change", update);
     };
   }, []);
-  return cols;
+  return bp;
 }
+
+function useInnerWidth(ref: React.RefObject<HTMLElement>) {
+  const [width, setWidth] = useState(0);
+  useIsoLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      setWidth((prev) => (Math.abs(prev - inner) >= 0.5 ? inner : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return width;
+}
+
+type TileBox = { x: number; y: number; w: number; h: number };
 
 const PhotoTile = memo(function PhotoTile({
   slug,
   file: f,
+  box,
+  tileWidth,
+  compact,
   selected: on,
   hasNote,
   onToggle,
@@ -636,6 +1083,9 @@ const PhotoTile = memo(function PhotoTile({
 }: {
   slug: string;
   file: MediaFile;
+  box?: TileBox;
+  tileWidth: number;
+  compact: boolean;
   selected: boolean;
   hasNote: boolean;
   onToggle: (id: string) => void;
@@ -643,47 +1093,74 @@ const PhotoTile = memo(function PhotoTile({
 }) {
   return (
     <div
-      className={`relative overflow-hidden rounded-[3px] bg-fg/[0.07] ${
-        on ? "ring-2 ring-inset ring-rose-500/80" : ""
-      }`}
-      style={{ aspectRatio: `${f.w} / ${f.h}`, contain: "layout paint" }}
+      data-pid={f.id}
+      data-flip={f.id}
+      className={`group overflow-hidden bg-fg/[0.07] ${box ? "absolute" : "relative"} ${
+        compact ? "rounded-[2px]" : "rounded-[4px]"
+      } ${on ? "ring-2 ring-inset ring-rose-500/85" : ""}`}
+      style={
+        box
+          ? { left: box.x, top: box.y, width: box.w, height: box.h, contain: "layout paint" }
+          : { aspectRatio: `${f.w} / ${f.h}`, contain: "layout paint" }
+      }
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={mediaUrl(slug, f.id, 400, f.u)}
-        referrerPolicy="no-referrer"
-        onError={(e) => fallbackImg(e, slug, f.id, 400)}
-        alt={f.name}
-        loading="lazy"
-        decoding="async"
-        fetchPriority="low"
+      <button
+        type="button"
+        aria-label={`Xem ${f.type === "video" ? "video" : "ảnh"} ${f.name}`}
         onPointerDown={f.type === "image" ? () => preloadDecoded(mediaUrl(slug, f.id, 1600, f.u)) : undefined}
         onClick={() => onOpen(f.id)}
-        className="h-full w-full cursor-pointer object-cover"
-      />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/45 to-transparent" />
+        className="absolute inset-0 block h-full w-full cursor-pointer overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={mediaUrl(slug, f.id, tileWidth, f.u)}
+          referrerPolicy="no-referrer"
+          onError={(e) => fallbackImg(e, slug, f.id, tileWidth)}
+          alt={f.name}
+          loading="lazy"
+          decoding="async"
+          fetchPriority="low"
+          className="h-full w-full object-cover motion-reduce:transform-none sm:transition-transform sm:duration-500 sm:ease-out sm:group-hover:scale-[1.02]"
+        />
+      </button>
+      {!compact && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/55 to-transparent" />}
       {f.type === "video" && (
-        <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-0.5 text-[11px] font-medium text-white">
-          <Play size={10} className="fill-current" /> Video
+        <span
+          className={`pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-full bg-black/75 font-medium text-white ${
+            compact ? "p-1" : "px-2.5 py-0.5 text-[11px]"
+          }`}
+        >
+          <Play size={compact ? 8 : 10} aria-hidden="true" className="fill-current" /> {!compact && "Video"}
         </span>
       )}
-      <button
-        aria-label={on ? "Bỏ chọn" : "Chọn ảnh"}
-        onClick={() => onToggle(f.id)}
-        className={`absolute bottom-2 left-2 flex h-9 w-9 items-center justify-center rounded-full transition-transform active:scale-90 ${
-          on ? "bg-black/65 text-rose-500" : "bg-black/35 text-white/95 hover:bg-black/55"
-        }`}
-      >
-        <Heart size={19} strokeWidth={2} className={on ? "fill-rose-500 text-rose-500" : ""} />
-      </button>
-      {hasNote && (
+      {compact ? (
+        on && (
+          <span className="pointer-events-none absolute bottom-1 left-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-rose-500">
+            <Heart size={11} aria-hidden="true" className="fill-rose-500" />
+          </span>
+        )
+      ) : (
         <button
+          type="button"
+          aria-pressed={on}
+          aria-label={on ? `Bỏ chọn ${f.name}` : `Chọn ảnh ${f.name}`}
+          onClick={() => onToggle(f.id)}
+          className={`absolute bottom-1.5 left-1.5 flex h-11 w-11 items-center justify-center rounded-full transition-transform active:scale-90 sm:bottom-2 sm:left-2 sm:h-9 sm:w-9 ${
+            on ? "bg-black/70 text-rose-500" : "bg-black/40 text-white/95 hover:bg-black/60"
+          }`}
+        >
+          <Heart size={19} strokeWidth={2} aria-hidden="true" className={on ? "fill-rose-500 text-rose-500" : ""} />
+        </button>
+      )}
+      {hasNote && !compact && (
+        <button
+          type="button"
           aria-label="Xem ghi chú chỉnh ảnh"
           onPointerDown={f.type === "image" ? () => preloadDecoded(mediaUrl(slug, f.id, 1600, f.u)) : undefined}
           onClick={() => onOpen(f.id)}
-          className="absolute bottom-2.5 right-2 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
+          className="absolute bottom-2.5 right-2 flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
         >
-          <MessageSquareText size={11} /> Note
+          <MessageSquareText size={11} aria-hidden="true" /> Note
         </button>
       )}
     </div>
@@ -693,6 +1170,11 @@ const PhotoTile = memo(function PhotoTile({
 const Masonry = memo(function Masonry({
   slug,
   items,
+  cols,
+  containerWidth,
+  gapPx,
+  tileWidth,
+  compact,
   sel,
   notes,
   onToggle,
@@ -700,39 +1182,55 @@ const Masonry = memo(function Masonry({
 }: {
   slug: string;
   items: MediaFile[];
+  cols: number;
+  containerWidth: number;
+  gapPx: number;
+  tileWidth: number;
+  compact: boolean;
   sel: Set<string>;
   notes: Record<string, string>;
   onToggle: (id: string) => void;
   onOpen: (id: string) => void;
 }) {
-  const cols = useCols();
-  const columns = useMemo(() => {
-    const c: MediaFile[][] = Array.from({ length: cols }, () => []);
-    const hs = new Array(cols).fill(0);
-    for (const f of items) {
-      const i = hs.indexOf(Math.min(...hs));
-      c[i].push(f);
-      hs[i] += f.h / f.w;
+  // Trải phẳng toàn bộ PhotoTile dưới 1 container chung để đổi số cột KHÔNG unmount thẻ <img> (FLIP 0-nháy)
+  const layout = useMemo(() => {
+    if (containerWidth <= 0) return null;
+    const colW = (containerWidth - gapPx * (cols - 1)) / cols;
+    if (colW <= 0) return null;
+    const hs = new Array<number>(cols).fill(0);
+    const boxes: TileBox[] = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+      const f = items[i];
+      let ci = 0;
+      for (let j = 1; j < cols; j++) if (hs[j] < hs[ci]) ci = j;
+      const x = ci * (colW + gapPx);
+      const y = hs[ci];
+      const h = colW * (f.h / f.w);
+      hs[ci] = y + h + gapPx;
+      boxes[i] = { x, y, w: colW, h };
     }
-    return c;
-  }, [items, cols]);
+    const totalH = Math.max(0, Math.max(...hs) - gapPx);
+    return { boxes, totalH };
+  }, [items, cols, containerWidth, gapPx]);
 
   return (
-    <div className="flex gap-1 sm:gap-1.5">
-      {columns.map((col, ci) => (
-        <div key={ci} className="flex min-w-0 flex-1 flex-col gap-1 sm:gap-1.5">
-          {col.map((f) => (
-            <PhotoTile
-              key={f.id}
-              slug={slug}
-              file={f}
-              selected={sel.has(f.id)}
-              hasNote={sel.has(f.id) && Boolean(notes[f.id]?.trim())}
-              onToggle={onToggle}
-              onOpen={onOpen}
-            />
-          ))}
-        </div>
+    <div
+      className={layout ? "relative w-full" : "grid grid-cols-3 gap-1 sm:grid-cols-4 sm:gap-1.5 lg:grid-cols-5"}
+      style={layout ? { height: layout.totalH } : undefined}
+    >
+      {items.map((f, i) => (
+        <PhotoTile
+          key={f.id}
+          slug={slug}
+          file={f}
+          box={layout?.boxes[i]}
+          tileWidth={tileWidth}
+          compact={compact}
+          selected={sel.has(f.id)}
+          hasNote={sel.has(f.id) && Boolean(notes[f.id]?.trim())}
+          onToggle={onToggle}
+          onOpen={onOpen}
+        />
       ))}
     </div>
   );
@@ -1125,51 +1623,59 @@ function Lightbox({
   return (
     <div
       ref={overlayRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Xem ảnh phóng to"
       className={`fixed inset-0 z-50 flex flex-col bg-[#080807] text-white transition-opacity duration-200 ease-out ${
         visiblePhase ? "opacity-100" : "opacity-0"
       }`}
     >
       <div className="flex items-center justify-between px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6">
-        <div className="flex items-center gap-2.5 text-xs text-white/70">
+        <div className="flex items-center gap-2.5 text-xs text-white/75">
           <span className="font-semibold tabular-nums text-white">
             {safeIndex + 1} / {items.length}
           </span>
-          <span className="h-1 w-1 rounded-full bg-white/30" />
+          <span className="h-1 w-1 rounded-full bg-white/35" aria-hidden="true" />
           <span className="tabular-nums">{f.t.slice(11, 16)}</span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
+            type="button"
             aria-label="Ghi chú chỉnh ảnh"
+            aria-expanded={editingNote}
             onClick={() => setEditingNote((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition-colors ${
+            className={`flex min-h-10 items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition-colors active:scale-95 ${
               note.trim() || editingNote
                 ? "bg-amber-300 text-[#12100e]"
-                : "border border-white/20 bg-white/5 text-white hover:bg-white/15"
+                : "border border-white/25 bg-white/10 text-white hover:bg-white/20"
             }`}
           >
-            <MessageSquareText size={14} /> {note.trim() ? "Sửa note" : "Ghi chú"}
+            <MessageSquareText size={14} aria-hidden="true" /> {note.trim() ? "Sửa note" : "Ghi chú"}
           </button>
           <button
-            aria-label="Chọn"
+            type="button"
+            aria-label={on ? "Bỏ chọn ảnh" : "Chọn ảnh chỉnh"}
+            aria-pressed={on}
             onClick={() => onToggle(f.id)}
-            className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10"
+            className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-white/10 active:scale-90"
           >
-            <Heart size={22} className={on ? "fill-rose-500 text-rose-500" : ""} />
+            <Heart size={22} aria-hidden="true" className={on ? "fill-rose-500 text-rose-500" : ""} />
           </button>
           <a
             aria-label="Tải về"
             href={downloadUrl(slug, f.id)}
             download
-            className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10"
+            className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-white/10 active:scale-90"
           >
-            <Download size={21} />
+            <Download size={21} aria-hidden="true" />
           </a>
           <button
+            type="button"
             aria-label="Đóng"
             onClick={requestClose}
-            className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10"
+            className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-white/10 active:scale-90"
           >
-            <X size={24} />
+            <X size={24} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -1207,18 +1713,20 @@ function Lightbox({
         {items.length > 1 && (
           <>
             <button
-              aria-label="Trước"
+              type="button"
+              aria-label="Ảnh trước"
               onClick={prev}
-              className="absolute left-3 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/60 transition-colors hover:bg-white/15 md:flex"
+              className="absolute left-3 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/65 transition-colors hover:bg-white/15 active:scale-95 md:flex"
             >
-              <ChevronLeft size={24} />
+              <ChevronLeft size={24} aria-hidden="true" />
             </button>
             <button
-              aria-label="Sau"
+              type="button"
+              aria-label="Ảnh sau"
               onClick={next}
-              className="absolute right-3 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/60 transition-colors hover:bg-white/15 md:flex"
+              className="absolute right-3 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/65 transition-colors hover:bg-white/15 active:scale-95 md:flex"
             >
-              <ChevronRight size={24} />
+              <ChevronRight size={24} aria-hidden="true" />
             </button>
           </>
         )}
@@ -1252,9 +1760,9 @@ function Lightbox({
                 value={note}
                 onChange={(e) => onChangeNote(f.id, e.target.value)}
                 placeholder="Ghi chú chỉnh ảnh này (vd: xoá người sau, làm sáng da)..."
-                className="min-w-0 flex-1 rounded-full border border-white/30 bg-white/10 px-4 py-2.5 text-sm text-white outline-none placeholder:text-white/45 focus:border-white"
+                className="min-w-0 flex-1 rounded-full border border-white/30 bg-white/10 px-4 py-2.5 text-base text-white placeholder:text-white/50 focus:border-white focus:outline-none focus:ring-2 focus:ring-white/30 sm:text-sm"
               />
-              <button type="submit" className="shrink-0 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-[#12100e]">
+              <button type="submit" className="min-h-11 shrink-0 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-[#12100e]">
                 Xong
               </button>
             </form>
@@ -1290,25 +1798,38 @@ function Lightbox({
 /* ------------------------------ Modal shell ------------------------------ */
 function Sheet({ title, onClose, children, full }: { title: string; onClose: () => void; children: React.ReactNode; full?: boolean }) {
   useLockBodyScroll();
+  const titleId = useId();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
       className="animate-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`animate-slide-up flex w-full max-w-2xl flex-col border border-fg/10 bg-surface text-fg shadow-2xl ${
+        className={`animate-slide-up flex w-full max-w-2xl flex-col border border-fg/12 bg-surface text-fg shadow-2xl ${
           full ? "h-full sm:h-[90svh] sm:rounded-3xl" : "max-h-[90svh] rounded-t-3xl sm:rounded-3xl"
         }`}
       >
-        <div className="flex items-center justify-between border-b border-fg/[0.08] px-5 py-4">
-          <h3 className="text-base font-bold tracking-tight">{title}</h3>
+        <div className="flex items-center justify-between border-b border-fg/10 px-5 py-3.5">
+          <h3 id={titleId} className="text-base font-bold tracking-tight">{title}</h3>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-colors hover:bg-fg/10 hover:text-fg"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-muted transition-colors hover:bg-fg/10 hover:text-fg"
           >
-            <X size={20} />
+            <X size={20} aria-hidden="true" />
           </button>
         </div>
         {children}
@@ -1453,7 +1974,7 @@ function SelectedPanel({
                     value={notes[f.id] || ""}
                     onChange={(e) => onChangeNote(f.id, e.target.value)}
                     placeholder="Ghi chú chỉnh ảnh này (vd: xoá người nền, sáng da nhẹ)..."
-                    className="mt-1.5 w-full rounded-xl border border-fg/15 bg-surface px-3 py-2 text-xs outline-none placeholder:text-muted/60 focus:border-fg/50"
+                    className="mt-1.5 w-full rounded-xl border border-fg/15 bg-surface px-3 py-2 text-base placeholder:text-muted/65 focus:border-accent/70 focus:outline-none focus:ring-2 focus:ring-accent/20 sm:text-xs"
                   />
                 </div>
               </div>
@@ -1466,7 +1987,7 @@ function SelectedPanel({
               value={generalNote}
               onChange={(e) => onChangeGeneralNote(e.target.value)}
               placeholder="Ghi chú chung cho Ốc (vd: giữ tone ấm tự nhiên, in khung 60×90...)"
-              className="w-full rounded-xl border border-fg/15 bg-bg/70 px-3.5 py-2.5 text-xs outline-none placeholder:text-muted/65 focus:border-fg/50"
+              className="w-full rounded-xl border border-fg/15 bg-bg/75 px-3.5 py-2.5 text-base placeholder:text-muted/65 focus:border-accent/70 focus:outline-none focus:ring-2 focus:ring-accent/20 sm:text-xs"
             />
             <div className="flex gap-2">
               <button

@@ -194,10 +194,15 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
   return (
     <div className="flex min-h-svh flex-col">
       {/* ---------------- HEADER ---------------- */}
-      <header className="sticky top-0 z-30 border-b border-fg/[0.08] bg-bg/95">
+      <header className="sticky top-0 z-30 border-b border-fg/10 bg-bg/95">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3.5 sm:px-8">
           <div className="flex items-baseline gap-2.5">
-            <span className="text-base font-extrabold tracking-[0.04em] sm:text-lg">Ốc Photography</span>
+            <a
+              href="https://ocphotography.vn/"
+              className="text-base font-extrabold tracking-[0.04em] transition-opacity hover:opacity-80 sm:text-lg"
+            >
+              Ốc Photography
+            </a>
             <span className="hidden font-serif text-lg italic text-muted sm:inline">client gallery</span>
           </div>
         </div>
@@ -207,7 +212,7 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
         {/* ---------------- EDITORIAL MASTHEAD ---------------- */}
         <div className="max-w-2xl">
           <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-muted">Client Gallery · Archive</p>
-          <h1 className="mt-2 font-serif text-4xl font-medium tracking-[-0.01em] sm:text-5xl">
+          <h1 className="mt-2 text-balance font-serif text-4xl font-medium tracking-[-0.01em] sm:text-5xl">
             Giao ảnh <span className="italic text-muted">tới hai bạn</span>
           </h1>
           <p className="mt-3 text-sm leading-relaxed text-muted sm:text-[15px]">
@@ -216,30 +221,30 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
         </div>
 
         {/* ---------------- FILTER BAR ---------------- */}
-        <div className="mt-8 rounded-2xl border border-fg/[0.09] bg-surface p-3.5 shadow-[0_2px_16px_-8px_rgba(0,0,0,0.12)] sm:p-4">
+        <div className="mt-8 rounded-2xl border border-fg/10 bg-surface p-3.5 shadow-[0_2px_16px_-8px_rgba(0,0,0,0.28)] sm:p-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="flex-1">
               <label htmlFor="album-search" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted">
                 Tìm album
               </label>
               <div className="relative">
-                <Search size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
+                <Search size={15} aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
                 <input
                   id="album-search"
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Tên cặp đôi, loại album, nơi cưới..."
-                  className="w-full rounded-xl border border-fg/15 bg-bg/70 py-2.5 pl-10 pr-9 text-sm outline-none transition-colors placeholder:text-muted/65 focus:border-fg/50 focus:bg-surface"
+                  className="w-full rounded-xl border border-fg/15 bg-bg/75 py-2.5 pl-10 pr-10 text-base transition-colors placeholder:text-muted/65 focus:border-accent/70 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-accent/20 sm:text-sm"
                 />
                 {query && (
                   <button
                     type="button"
                     onClick={() => setQuery("")}
                     aria-label="Xoá tìm kiếm"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted hover:text-fg"
+                    className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:text-fg"
                   >
-                    <X size={14} />
+                    <X size={14} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -254,7 +259,7 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
                   id="album-sort"
                   value={sort}
                   onChange={(e) => setSort(e.target.value as SortKey)}
-                  className="w-full rounded-xl border border-fg/15 bg-bg/70 px-3 py-2.5 text-sm outline-none transition-colors focus:border-fg/50"
+                  className="w-full rounded-xl border border-fg/15 bg-bg/75 px-3 py-2.5 text-base transition-colors focus:border-accent/70 focus:outline-none focus:ring-2 focus:ring-accent/20 sm:text-sm"
                 >
                   <option value="newest">Ngày chụp: mới nhất</option>
                   <option value="oldest">Ngày chụp: cũ nhất</option>
@@ -265,7 +270,7 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
 
               <div>
                 <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted">Cỡ ảnh</span>
-                <div className="inline-flex rounded-xl border border-fg/15 bg-bg/70 p-0.5 text-xs font-semibold">
+                <div className="inline-flex rounded-xl border border-fg/15 bg-bg/75 p-0.5 text-xs font-semibold">
                   {(
                     [
                       ["lg", "Lớn"],
@@ -276,8 +281,9 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
                     <button
                       key={k}
                       type="button"
+                      aria-pressed={size === k}
                       onClick={() => setSize(k)}
-                      className={`rounded-[10px] px-3.5 py-2 transition-all ${
+                      className={`min-h-10 rounded-[10px] px-3.5 py-2 transition-colors sm:min-h-0 ${
                         size === k ? "bg-accent text-accent-fg shadow-sm" : "text-muted hover:text-fg"
                       }`}
                     >
