@@ -2,8 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-:root,
-[data-theme="dark"] {
+:root {
   --bg: 12 11 10;
   --surface: 22 20 18;
   --fg: 245 241 234;
@@ -11,25 +10,17 @@
   --accent: 237 229 214;
   --accent-fg: 18 16 14;
 }
-[data-theme="paper"] {
-  --bg: 244 241 234;
-  --surface: 252 250 246;
-  --fg: 28 25 23;
-  --muted: 112 104 95;
-  --accent: 28 25 23;
-  --accent-fg: 248 245 239;
-}
 
 html {
   background: rgb(var(--bg));
   color: rgb(var(--fg));
+  color-scheme: dark;
   scroll-behavior: smooth;
   -webkit-tap-highlight-color: transparent;
 }
 body {
   font-family: var(--font-sans), system-ui, sans-serif;
   min-height: 100svh;
-  transition: background-color 220ms ease, color 220ms ease;
 }
 ::selection {
   background: rgb(var(--accent));

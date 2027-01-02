@@ -1,8 +1,6 @@
 "use client";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -12,10 +10,8 @@ import {
   Heart,
   Link2,
   MessageSquareText,
-  Moon,
   Play,
   Share2,
-  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -26,8 +22,54 @@ type Meta = { title: string; subtitle: string; date: string; location: string; n
 
 const PAGE_SIZE = 32;
 const QUICK_NOTES = ["Xoá người nền", "Làm sáng da nhẹ", "Chỉnh gọn dáng", "In khổ lớn"];
+const MAX_DECODED_CACHE = 24;
+const SLIDE_GAP = 24;
+const SLIDE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const nf = new Intl.NumberFormat("vi-VN");
 const downloadUrl = (slug: string, id: string) => `/api/download/${id}?a=${encodeURIComponent(slug)}`;
+
+// Giữ bitmap ảnh đã giải mã gần đây trong bộ nhớ để chuyển ảnh 0ms không giật khung hình
+const decodedImages = new Map<string, HTMLImageElement>();
+
+function markDecoded(url: string, img: HTMLImageElement) {
+  decodedImages.delete(url);
+  decodedImages.set(url, img);
+  if (decodedImages.size > MAX_DECODED_CACHE) {
+    const oldest = decodedImages.keys().next().value;
+    if (oldest) decodedImages.delete(oldest);
+  }
+}
+
+function preloadDecoded(url: string) {
+  if (decodedImages.has(url)) return;
+  const img = new Image();
+  img.referrerPolicy = "no-referrer";
+  img.decoding = "async";
+  img.src = url;
+  const finish = () => markDecoded(url, img);
+  if (typeof img.decode === "function") {
+    img.decode().then(finish).catch(() => {
+      if (img.complete && img.naturalWidth > 0) finish();
+    });
+  } else {
+    img.onload = finish;
+  }
+}
+
+function useLockBodyScroll() {
+  useEffect(() => {
+    const body = document.body;
+    const scrollbarW = window.innerWidth - document.documentElement.clientWidth;
+    const prevOverflow = body.style.overflow;
+    const prevPad = body.style.paddingRight;
+    body.style.overflow = "hidden";
+    if (scrollbarW > 0) body.style.paddingRight = `${scrollbarW}px`;
+    return () => {
+      body.style.overflow = prevOverflow;
+      body.style.paddingRight = prevPad;
+    };
+  }, []);
+}
 
 function fallbackImg(e: React.SyntheticEvent<HTMLImageElement>, slug: string, id: string, w: number) {
   const img = e.currentTarget;
@@ -60,7 +102,6 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
   const { files, groups, cover, coverThumb, total } = data;
   const byId = useMemo(() => new Map(files.map((f) => [f.id, f])), [files]);
 
-  const [theme, setTheme] = useState<"dark" | "paper">("dark");
   const [group, setGroup] = useState<string | null>(null); // null = Tất cả
   const [sub, setSub] = useState<string | null>(null);
   const [onlySel, setOnlySel] = useState(false);
@@ -76,10 +117,8 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
   const loaded = useRef(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
-  // khởi tạo: theme, lựa chọn, ghi chú, danh sách được chia sẻ, service worker
+  // khởi tạo: lựa chọn, ghi chú, danh sách được chia sẻ, service worker
   useEffect(() => {
-    const t = localStorage.getItem("ocp:theme");
-    if (t === "paper") setTheme("paper");
     try {
       const raw = JSON.parse(localStorage.getItem(`ocp:sel:${slug}`) || "[]") as string[];
       setSel(new Set(raw.filter((id) => byId.has(id))));
@@ -99,12 +138,6 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
     loaded.current = true;
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   }, [slug, byId]);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0c0b0a" : "#f4f1ea");
-    if (loaded.current) localStorage.setItem("ocp:theme", theme);
-  }, [theme]);
 
   useEffect(() => {
     if (loaded.current) localStorage.setItem(`ocp:sel:${slug}`, JSON.stringify([...sel]));
@@ -237,37 +270,27 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
             fetchPriority="high"
           />
         )}
-        {/* Lớp phủ tối giúp chữ trắng luôn nổi rõ dù đang ở Nền giấy hay Nền tối */}
+        {/* Lớp phủ tối giúp chữ trắng luôn nổi rõ */}
         <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/15 to-transparent" />
         <div className="absolute inset-x-0 bottom-0 h-3/4 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
 
         {/* Top bar */}
         <div className="relative mx-auto flex w-full max-w-[1600px] items-center justify-between gap-3 px-5 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-8">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-2 rounded-full border border-white/30 bg-black/30 px-4 py-2 text-xs font-semibold tracking-wide backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
+          <a
+            href="https://ocphotography.vn/"
+            className="text-sm font-bold tracking-[0.04em] text-white/95 transition-opacity hover:opacity-75 sm:text-base"
           >
-            <ArrowLeft size={14} /> Tất cả album
-          </Link>
+            Ốc Photography
+          </a>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShareOpen(true)}
-              aria-label="Chia sẻ album"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/30 bg-black/30 backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
-            >
-              <Share2 size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme(theme === "dark" ? "paper" : "dark")}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-black/30 px-4 py-2 text-xs font-semibold tracking-wide backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
-            >
-              {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
-              {theme === "dark" ? "Nền giấy" : "Nền tối"}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShareOpen(true)}
+            aria-label="Chia sẻ album"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/30 bg-black/30 backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
+          >
+            <Share2 size={14} />
+          </button>
         </div>
 
         {/* Editorial hero copy */}
@@ -428,14 +451,13 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
       </div>
 
       {/* ---------------- OVERLAYS ---------------- */}
-      {lightbox !== null && visible[lightbox] && (
+      {lightbox !== null && visible.length > 0 && (
         <Lightbox
           slug={slug}
           items={visible}
-          index={lightbox}
-          setIndex={setLightbox}
+          initialIndex={Math.min(lightbox, visible.length - 1)}
           sel={sel}
-          note={notes[visible[lightbox].id] || ""}
+          notes={notes}
           onChangeNote={updateNote}
           onToggle={toggle}
           onClose={closeLightbox}
@@ -488,7 +510,7 @@ function Pill({
   return (
     <button
       onClick={onClick}
-      className={`flex shrink-0 items-center gap-1.5 rounded-full border font-semibold transition-all ${
+      className={`flex shrink-0 items-center gap-1.5 rounded-full border font-semibold transition-colors ${
         small ? "px-3.5 py-1.5 text-xs" : "px-4 py-2 text-[13px]"
       } ${
         active
@@ -552,6 +574,7 @@ const PhotoTile = memo(function PhotoTile({
         loading="lazy"
         decoding="async"
         fetchPriority="low"
+        onPointerDown={f.type === "image" ? () => preloadDecoded(mediaUrl(slug, f.id, 1600, f.u)) : undefined}
         onClick={() => onOpen(f.id)}
         className="h-full w-full cursor-pointer object-cover"
       />
@@ -573,6 +596,7 @@ const PhotoTile = memo(function PhotoTile({
       {hasNote && (
         <button
           aria-label="Xem ghi chú chỉnh ảnh"
+          onPointerDown={f.type === "image" ? () => preloadDecoded(mediaUrl(slug, f.id, 1600, f.u)) : undefined}
           onClick={() => onOpen(f.id)}
           className="absolute bottom-2.5 right-2 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
         >
@@ -583,7 +607,7 @@ const PhotoTile = memo(function PhotoTile({
   );
 });
 
-function Masonry({
+const Masonry = memo(function Masonry({
   slug,
   items,
   sel,
@@ -629,49 +653,237 @@ function Masonry({
       ))}
     </div>
   );
-}
+});
 
 /* ------------------------------ Lightbox ------------------------------ */
+const SlideMedia = memo(function SlideMedia({
+  slug,
+  file,
+  active,
+}: {
+  slug: string;
+  file: MediaFile;
+  active: boolean;
+}) {
+  const fullUrl = mediaUrl(slug, file.id, 1600, file.u);
+  const thumbUrl = mediaUrl(slug, file.id, 400, file.u);
+  const initiallyReady = file.type === "image" && decodedImages.has(fullUrl);
+  const [ready, setReady] = useState(initiallyReady);
+  const [hideThumb, setHideThumb] = useState(initiallyReady);
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    if (file.type !== "image" || ready) return;
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      if (!img.dataset.fb) markDecoded(fullUrl, img);
+      setReady(true);
+    }
+  }, [file.type, fullUrl, ready]);
+
+  useEffect(() => {
+    if (!ready || hideThumb) return;
+    const id = window.setTimeout(() => setHideThumb(true), 170);
+    return () => window.clearTimeout(id);
+  }, [ready, hideThumb]);
+
+  if (file.type === "video") {
+    return active ? (
+      <iframe
+        key={file.id}
+        src={`https://drive.google.com/file/d/${file.id}/preview`}
+        allow="autoplay; fullscreen"
+        allowFullScreen
+        className="h-full max-h-[80svh] w-full max-w-4xl rounded-xl border-0"
+      />
+    ) : (
+      <div className="relative h-full w-full">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={thumbUrl}
+          referrerPolicy="no-referrer"
+          onError={(e) => fallbackImg(e, slug, file.id, 400)}
+          alt=""
+          decoding="async"
+          className="absolute inset-0 h-full w-full select-none object-contain opacity-75"
+          draggable={false}
+        />
+        <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/70 text-white">
+          <Play size={22} className="ml-0.5 fill-current" />
+        </span>
+      </div>
+    );
+  }
+
+  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    const commit = () => {
+      if (!img.dataset.fb) markDecoded(fullUrl, img);
+      setReady(true);
+    };
+    if (typeof img.decode === "function") {
+      img.decode().then(commit).catch(commit);
+    } else {
+      commit();
+    }
+  };
+
+  return (
+    <div className="relative h-full w-full">
+      {!hideThumb && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={thumbUrl}
+          referrerPolicy="no-referrer"
+          onError={(e) => fallbackImg(e, slug, file.id, 400)}
+          alt=""
+          aria-hidden="true"
+          decoding="async"
+          className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain"
+          draggable={false}
+        />
+      )}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        ref={imgRef}
+        src={fullUrl}
+        referrerPolicy="no-referrer"
+        decoding="async"
+        fetchPriority={active ? "high" : "low"}
+        onError={(e) => fallbackImg(e, slug, file.id, 1600)}
+        alt={file.name}
+        onLoad={handleLoad}
+        className={`absolute inset-0 h-full w-full select-none object-contain ${
+          initiallyReady ? "" : "transition-opacity duration-150 ease-out"
+        } ${ready ? "opacity-100" : "opacity-0"}`}
+        draggable={false}
+      />
+    </div>
+  );
+});
+
 function Lightbox({
   slug,
   items,
-  index,
-  setIndex,
+  initialIndex,
   sel,
-  note,
+  notes,
   onChangeNote,
   onToggle,
   onClose,
 }: {
   slug: string;
   items: MediaFile[];
-  index: number;
-  setIndex: React.Dispatch<React.SetStateAction<number | null>>;
+  initialIndex: number;
   sel: Set<string>;
-  note: string;
+  notes: Record<string, string>;
   onChangeNote: (id: string, text: string) => void;
   onToggle: (id: string) => void;
   onClose: () => void;
 }) {
-  const f = items[index];
-  const touch = useRef<number | null>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
-  const [loadedId, setLoadedId] = useState<string | null>(null);
+  useLockBodyScroll();
+
+  const [index, setIndex] = useState(initialIndex);
+  const [phase, setPhase] = useState<"enter" | "open" | "closing">("enter");
   const [editingNote, setEditingNote] = useState(false);
 
-  const prev = useCallback(() => setIndex((i) => (i === null ? null : (i - 1 + items.length) % items.length)), [items.length, setIndex]);
-  const next = useCallback(() => setIndex((i) => (i === null ? null : (i + 1) % items.length)), [items.length, setIndex]);
+  const safeIndex = Math.min(index, items.length - 1);
+  const f = items[safeIndex];
+  const note = notes[f.id] || "";
+
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const animRef = useRef<{ dir: -1 | 1; timer: number } | null>(null);
+  const dragRef = useRef<{
+    x0: number;
+    y0: number;
+    t0: number;
+    dx: number;
+    dy: number;
+    axis: "x" | "y" | null;
+  } | null>(null);
 
   useEffect(() => {
-    document.body.style.overflow = "hidden";
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setPhase("open"));
+    });
     return () => {
-      document.body.style.overflow = "";
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (animRef.current) window.clearTimeout(animRef.current.timer);
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
     setEditingNote(false);
   }, [f.id]);
+
+  // Reset vị trí track cùng frame với commit đổi index để bàn giao slide không bị nháy
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    track.style.transition = "none";
+    track.style.transform = "translate3d(0, 0, 0)";
+  }, [safeIndex]);
+
+  const commitInflight = useCallback(() => {
+    const cur = animRef.current;
+    if (!cur) return 0;
+    window.clearTimeout(cur.timer);
+    animRef.current = null;
+    return cur.dir;
+  }, []);
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    commitInflight();
+    setPhase("closing");
+    closeTimerRef.current = window.setTimeout(onClose, 180);
+  }, [commitInflight, onClose]);
+
+  const slideTo = useCallback(
+    (dir: -1 | 1, durationMs = 240) => {
+      if (items.length <= 1 || closingRef.current) return;
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      const pendingDir = commitInflight();
+      const track = trackRef.current;
+
+      if (reduced || !track || pendingDir !== 0) {
+        if (track) {
+          track.style.transition = "none";
+          track.style.transform = "translate3d(0, 0, 0)";
+        }
+        setIndex((i) => (Math.min(i, items.length - 1) + pendingDir + dir + items.length) % items.length);
+        return;
+      }
+
+      const w = stageRef.current?.clientWidth || window.innerWidth;
+      const targetX = dir === 1 ? -(w + SLIDE_GAP) : w + SLIDE_GAP;
+      track.style.transition = `transform ${durationMs}ms ${SLIDE_EASE}`;
+      track.style.transform = `translate3d(${targetX}px, 0, 0)`;
+
+      const timer = window.setTimeout(() => {
+        const d = commitInflight();
+        if (d) setIndex((i) => (Math.min(i, items.length - 1) + d + items.length) % items.length);
+      }, durationMs + 50);
+      animRef.current = { dir, timer };
+    },
+    [items.length, commitInflight]
+  );
+
+  const prev = useCallback(() => slideTo(-1), [slideTo]);
+  const next = useCallback(() => slideTo(1), [slideTo]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -680,26 +892,143 @@ function Lightbox({
         if (e.key === "Escape") setEditingNote(false);
         return;
       }
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
       if (e.key === "ArrowLeft") prev();
       if (e.key === "ArrowRight") next();
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [onClose, prev, next]);
+  }, [requestClose, prev, next]);
 
   useEffect(() => {
-    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) setLoadedId(f.id);
     if (items.length <= 1) return;
-    for (const offset of [1, -1]) {
-      const neighbor = items[(index + offset + items.length) % items.length];
+    const offsets = items.length >= 5 ? [1, -1, 2, -2] : [1, -1];
+    for (const offset of offsets) {
+      const neighbor = items[(safeIndex + offset + items.length) % items.length];
       if (neighbor?.type === "image") {
-        const img = new Image();
-        img.referrerPolicy = "no-referrer";
-        img.src = mediaUrl(slug, neighbor.id, 1600, neighbor.u);
+        preloadDecoded(mediaUrl(slug, neighbor.id, 1600, neighbor.u));
       }
     }
-  }, [f.id, index, items, slug]);
+  }, [safeIndex, items, slug]);
+
+  const slides = useMemo(() => {
+    const len = items.length;
+    if (len <= 1) return [{ slot: 0 as const, file: items[0], key: items[0].id }];
+    const prevIdx = (safeIndex - 1 + len) % len;
+    const nextIdx = (safeIndex + 1) % len;
+    return [
+      { slot: -1 as const, file: items[prevIdx], key: len === 2 ? `${items[prevIdx].id}-l` : items[prevIdx].id },
+      { slot: 0 as const, file: items[safeIndex], key: items[safeIndex].id },
+      { slot: 1 as const, file: items[nextIdx], key: len === 2 ? `${items[nextIdx].id}-r` : items[nextIdx].id },
+    ];
+  }, [items, safeIndex]);
+
+  const onTrackTransitionEnd = (e: React.TransitionEvent<HTMLDivElement>) => {
+    if (e.target !== trackRef.current || e.propertyName !== "transform") return;
+    const d = commitInflight();
+    if (d) setIndex((i) => (Math.min(i, items.length - 1) + d + items.length) % items.length);
+  };
+
+  const snapBack = () => {
+    const track = trackRef.current;
+    const overlay = overlayRef.current;
+    if (track) {
+      track.style.transition = `transform 200ms ${SLIDE_EASE}`;
+      track.style.transform = "translate3d(0, 0, 0)";
+    }
+    if (overlay) {
+      overlay.style.transition = "opacity 200ms ease-out";
+      overlay.style.opacity = "";
+    }
+  };
+
+  const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (editingNote || closingRef.current || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, iframe")) return;
+    const d = commitInflight();
+    if (d) setIndex((i) => (Math.min(i, items.length - 1) + d + items.length) % items.length);
+    const t = e.touches[0];
+    dragRef.current = { x0: t.clientX, y0: t.clientY, t0: performance.now(), dx: 0, dy: 0, axis: null };
+  };
+
+  const onTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (e.touches.length !== 1) {
+      dragRef.current = null;
+      snapBack();
+      return;
+    }
+    const t = e.touches[0];
+    const dx = t.clientX - drag.x0;
+    const dy = t.clientY - drag.y0;
+    drag.dx = dx;
+    drag.dy = dy;
+
+    if (!drag.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dx) >= Math.abs(dy) && items.length > 1) drag.axis = "x";
+      else if (dy > 0) drag.axis = "y";
+      else {
+        dragRef.current = null;
+        return;
+      }
+    }
+
+    const track = trackRef.current;
+    if (!track) return;
+    if (drag.axis === "x") {
+      track.style.transition = "none";
+      track.style.transform = `translate3d(${dx}px, 0, 0)`;
+    } else {
+      const clampedY = Math.max(0, dy);
+      const progress = Math.min(1, clampedY / 320);
+      track.style.transition = "none";
+      track.style.transform = `translate3d(0, ${clampedY}px, 0) scale(${1 - progress * 0.12})`;
+      const overlay = overlayRef.current;
+      if (overlay) {
+        overlay.style.transition = "none";
+        overlay.style.opacity = String(1 - progress * 0.65);
+      }
+    }
+  };
+
+  const onTouchEnd = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag || !drag.axis) return;
+    const dt = Math.max(1, performance.now() - drag.t0);
+
+    if (drag.axis === "x") {
+      const w = stageRef.current?.clientWidth || window.innerWidth;
+      const vx = drag.dx / dt;
+      if (Math.abs(drag.dx) > 20 && (Math.abs(drag.dx) > w * 0.18 || Math.abs(vx) > 0.35)) {
+        slideTo(drag.dx < 0 ? 1 : -1, 210);
+      } else {
+        snapBack();
+      }
+      return;
+    }
+
+    const vy = drag.dy / dt;
+    if (drag.dy > 110 || (drag.dy > 45 && vy > 0.45)) {
+      closingRef.current = true;
+      const track = trackRef.current;
+      const overlay = overlayRef.current;
+      if (track) {
+        track.style.transition = `transform 180ms ${SLIDE_EASE}`;
+        track.style.transform = `translate3d(0, ${drag.dy + 140}px, 0) scale(0.86)`;
+      }
+      if (overlay) {
+        overlay.style.transition = "opacity 180ms ease-out";
+        overlay.style.opacity = "0";
+      }
+      closeTimerRef.current = window.setTimeout(onClose, 180);
+    } else {
+      snapBack();
+    }
+  };
 
   const appendChip = (chip: string) => {
     const cur = note.trim();
@@ -708,22 +1037,19 @@ function Lightbox({
   };
 
   const on = sel.has(f.id);
-  const ready = loadedId === f.id;
+  const visiblePhase = phase === "open";
+
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 flex flex-col bg-[#080807]/98 text-white backdrop-blur-md"
-      onTouchStart={(e) => (touch.current = e.touches[0].clientX)}
-      onTouchEnd={(e) => {
-        if (touch.current === null || editingNote) return;
-        const dx = e.changedTouches[0].clientX - touch.current;
-        touch.current = null;
-        if (Math.abs(dx) > 50) dx > 0 ? prev() : next();
-      }}
+      ref={overlayRef}
+      className={`fixed inset-0 z-50 flex flex-col bg-[#080807] text-white transition-opacity duration-200 ease-out ${
+        visiblePhase ? "opacity-100" : "opacity-0"
+      }`}
     >
       <div className="flex items-center justify-between px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6">
         <div className="flex items-center gap-2.5 text-xs text-white/70">
           <span className="font-semibold tabular-nums text-white">
-            {index + 1} / {items.length}
+            {safeIndex + 1} / {items.length}
           </span>
           <span className="h-1 w-1 rounded-full bg-white/30" />
           <span className="tabular-nums">{f.t.slice(11, 16)}</span>
@@ -757,7 +1083,7 @@ function Lightbox({
           </a>
           <button
             aria-label="Đóng"
-            onClick={onClose}
+            onClick={requestClose}
             className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10"
           >
             <X size={24} />
@@ -765,59 +1091,54 @@ function Lightbox({
         </div>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center px-2 sm:px-14">
-        {f.type === "video" ? (
-          <iframe
-            key={f.id}
-            src={`https://drive.google.com/file/d/${f.id}/preview`}
-            allow="autoplay; fullscreen"
-            allowFullScreen
-            className="h-full max-h-[80svh] w-full max-w-4xl rounded-xl border-0"
-          />
-        ) : (
-          <div className="relative flex h-full w-full items-center justify-center">
-            {!ready && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={mediaUrl(slug, f.id, 400, f.u)}
-                referrerPolicy="no-referrer"
-                onError={(e) => fallbackImg(e, slug, f.id, 400)}
-                alt=""
-                aria-hidden="true"
-                className="pointer-events-none absolute max-h-full max-w-full select-none object-contain"
-              />
-            )}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              ref={imgRef}
-              key={f.id}
-              src={mediaUrl(slug, f.id, 1600, f.u)}
-              referrerPolicy="no-referrer"
-              fetchPriority="high"
-              onError={(e) => fallbackImg(e, slug, f.id, 1600)}
-              alt={f.name}
-              onLoad={() => setLoadedId(f.id)}
-              className={`relative max-h-full max-w-full select-none object-contain transition-opacity duration-200 ${
-                ready ? "opacity-100" : "opacity-0"
-              }`}
-              draggable={false}
-            />
-          </div>
+      <div
+        ref={stageRef}
+        className={`relative min-h-0 flex-1 overflow-hidden transition-transform duration-200 ease-out ${
+          visiblePhase ? "scale-100" : "scale-[0.97]"
+        }`}
+        style={{ touchAction: "pinch-zoom" }}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
+      >
+        <div
+          ref={trackRef}
+          onTransitionEnd={onTrackTransitionEnd}
+          className="relative h-full w-full will-change-transform"
+        >
+          {slides.map(({ slot, file, key }) => (
+            <div
+              key={key}
+              className="absolute inset-0 flex items-center justify-center px-2 sm:px-14"
+              style={
+                slot === 0
+                  ? undefined
+                  : { transform: `translate3d(calc(${slot * 100}% + ${slot * SLIDE_GAP}px), 0, 0)` }
+              }
+            >
+              <SlideMedia slug={slug} file={file} active={slot === 0} />
+            </div>
+          ))}
+        </div>
+        {items.length > 1 && (
+          <>
+            <button
+              aria-label="Trước"
+              onClick={prev}
+              className="absolute left-3 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/60 transition-colors hover:bg-white/15 md:flex"
+            >
+              <ChevronLeft size={24} />
+            </button>
+            <button
+              aria-label="Sau"
+              onClick={next}
+              className="absolute right-3 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/60 transition-colors hover:bg-white/15 md:flex"
+            >
+              <ChevronRight size={24} />
+            </button>
+          </>
         )}
-        <button
-          aria-label="Trước"
-          onClick={prev}
-          className="absolute left-3 hidden h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/50 backdrop-blur-md transition-colors hover:bg-white/15 md:flex"
-        >
-          <ChevronLeft size={24} />
-        </button>
-        <button
-          aria-label="Sau"
-          onClick={next}
-          className="absolute right-3 hidden h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/50 backdrop-blur-md transition-colors hover:bg-white/15 md:flex"
-        >
-          <ChevronRight size={24} />
-        </button>
       </div>
 
       <div className="space-y-2.5 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 text-sm sm:px-6">
@@ -885,15 +1206,10 @@ function Lightbox({
 
 /* ------------------------------ Modal shell ------------------------------ */
 function Sheet({ title, onClose, children, full }: { title: string; onClose: () => void; children: React.ReactNode; full?: boolean }) {
-  useEffect(() => {
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = "";
-    };
-  }, []);
+  useLockBodyScroll();
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/65 backdrop-blur-sm sm:items-center sm:p-4"
+      className="animate-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -1021,6 +1337,7 @@ function SelectedPanel({
               <div key={f.id} className="flex items-start gap-3 rounded-2xl border border-fg/10 bg-bg/60 p-2.5">
                 <button
                   type="button"
+                  onPointerDown={f.type === "image" ? () => preloadDecoded(mediaUrl(slug, f.id, 1600, f.u)) : undefined}
                   onClick={() => onOpen(f.id)}
                   className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-fg/10"
                 >

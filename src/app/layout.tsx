@@ -23,7 +23,7 @@ export const viewport: Viewport = { themeColor: "#0c0b0a", width: "device-width"
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="vi" data-theme="dark" className={`${sans.variable} ${serif.variable}`} suppressHydrationWarning>
+    <html lang="vi" className={`${sans.variable} ${serif.variable}`}>
       <head>
         <link rel="preconnect" href="https://lh3.googleusercontent.com" />
         <link rel="dns-prefetch" href="https://lh3.googleusercontent.com" />

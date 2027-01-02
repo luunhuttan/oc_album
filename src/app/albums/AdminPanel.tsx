@@ -12,12 +12,10 @@ import {
   Link2,
   Lock,
   LogOut,
-  Moon,
   Pencil,
   Plus,
   RefreshCw,
   Search,
-  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -68,7 +66,6 @@ export default function AdminPanel({
   demoMode: boolean;
 }) {
   const router = useRouter();
-  const [theme, setTheme] = useState<"paper" | "dark">("paper");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("newest");
   const [size, setSize] = useState<CardSize>("lg");
@@ -79,25 +76,9 @@ export default function AdminPanel({
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  useEffect(() => {
-    const stored = localStorage.getItem("ocp:theme");
-    if (stored === "dark" || stored === "paper") setTheme(stored);
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0c0b0a" : "#f4f1ea");
-  }, [theme]);
-
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3000);
-  };
-
-  const toggleTheme = () => {
-    const next = theme === "paper" ? "dark" : "paper";
-    setTheme(next);
-    localStorage.setItem("ocp:theme", next);
   };
 
   async function logout() {
@@ -372,7 +353,7 @@ export default function AdminPanel({
             <span
               className={`hidden rounded-full border px-2.5 py-0.5 text-[11px] font-medium sm:inline-block ${
                 storageMode === "readonly"
-                  ? "border-amber-500/40 bg-amber-500/15 text-amber-600"
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-400"
                   : "border-fg/12 bg-surface text-muted"
               }`}
             >
@@ -386,14 +367,6 @@ export default function AdminPanel({
             >
               Trang khách <ExternalLink size={12} />
             </Link>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="inline-flex items-center gap-1.5 rounded-full border border-fg/15 bg-surface px-3 py-1.5 transition-colors hover:border-fg/45"
-            >
-              {theme === "paper" ? <Moon size={13} /> : <Sun size={13} />}
-              <span className="hidden sm:inline">{theme === "paper" ? "Nền tối" : "Nền giấy"}</span>
-            </button>
             <button
               type="button"
               onClick={logout}
@@ -754,7 +727,7 @@ function AlbumFormModal({
             />
             {driveInput.trim() ? (
               extractedId ? (
-                <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">
+                <p className="mt-1 text-xs text-emerald-400">
                   ✓ Đã nhận Folder ID: <code className="font-mono">{extractedId}</code>
                 </p>
               ) : (

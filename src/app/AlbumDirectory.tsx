@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Heart, Lock, MessageSquareText, Moon, Search, Sun, X } from "lucide-react";
+import { ArrowUpRight, Heart, Lock, MessageSquareText, Search, X } from "lucide-react";
 import { normalizeVi, parseAlbumDate } from "@/lib/album-utils";
 import { mediaUrl, proxyMediaUrl } from "@/lib/types";
 
@@ -30,7 +30,6 @@ const GRID_CLASS: Record<CardSize, string> = {
 };
 
 export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
-  const [theme, setTheme] = useState<"paper" | "dark">("paper");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("newest");
   const [size, setSize] = useState<CardSize>("lg");
@@ -38,8 +37,6 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const stored = localStorage.getItem("ocp:theme");
-    if (stored === "dark" || stored === "paper") setTheme(stored);
     const map: Record<string, { sel: number; notes: number }> = {};
     for (const item of items) {
       try {
@@ -57,17 +54,6 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
     setSaved(map);
     setReady(true);
   }, [items]);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0c0b0a" : "#f4f1ea");
-  }, [theme]);
-
-  const toggleTheme = () => {
-    const next = theme === "paper" ? "dark" : "paper";
-    setTheme(next);
-    localStorage.setItem("ocp:theme", next);
-  };
 
   const enriched = useMemo(
     () =>
@@ -214,15 +200,6 @@ export default function AlbumDirectory({ items }: { items: AlbumCard[] }) {
             <span className="text-base font-extrabold tracking-[0.04em] sm:text-lg">Ốc Photography</span>
             <span className="hidden font-serif text-lg italic text-muted sm:inline">client gallery</span>
           </div>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label="Đổi màu nền"
-            className="inline-flex items-center gap-1.5 rounded-full border border-fg/15 bg-surface px-3.5 py-1.5 text-xs font-semibold transition-colors hover:border-fg/40"
-          >
-            {theme === "paper" ? <Moon size={13} /> : <Sun size={13} />}
-            {theme === "paper" ? "Nền tối" : "Nền giấy"}
-          </button>
         </div>
       </header>
 
