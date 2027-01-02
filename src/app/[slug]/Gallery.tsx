@@ -10,8 +10,13 @@ import {
   Heart,
   Link2,
   MessageSquareText,
+  MoreHorizontal,
+  MoreVertical,
   Play,
+  Share,
   Share2,
+  Smartphone,
+  SquarePlus,
   Trash2,
   X,
 } from "lucide-react";
@@ -19,6 +24,28 @@ import { QRCodeSVG } from "qrcode.react";
 import { mediaUrl, proxyMediaUrl, SESSIONS, sessionOf, type AlbumData, type MediaFile } from "@/lib/types";
 
 type Meta = { title: string; subtitle: string; date: string; location: string; note: string };
+
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
+
+type InstallEnv = "inapp-ios" | "inapp-android" | "ios-safari" | "ios-other" | "android" | "desktop";
+
+function detectInstallEnv(): InstallEnv {
+  if (typeof navigator === "undefined") return "desktop";
+  const ua = navigator.userAgent || "";
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isInApp = /Zalo|FBAN|FBAV|FBIOS|Messenger|Line|Instagram|TikTok/i.test(ua);
+
+  if (isInApp) return isIOS ? "inapp-ios" : "inapp-android";
+  if (isIOS) return /CriOS|FxiOS|EdgiOS|OPiOS|coc_coc_browser/i.test(ua) ? "ios-other" : "ios-safari";
+  if (isAndroid) return "android";
+  return "desktop";
+}
 
 const PAGE_SIZE = 32;
 const QUICK_NOTES = ["Xoá người nền", "Làm sáng da nhẹ", "Chỉnh gọn dáng", "In khổ lớn"];
@@ -114,8 +141,51 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
   const [panel, setPanel] = useState(false);
   const [dl, setDl] = useState<{ title: string; ids: string[] } | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
   const loaded = useRef(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
+
+  // Phát hiện đã mở từ shortcut màn hình chính hoặc Chrome cho phép cài 1 chạm
+  useEffect(() => {
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+    if (standalone) setIsStandalone(true);
+
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      installPromptRef.current = e as BeforeInstallPromptEvent;
+    };
+    const onInstalled = () => {
+      installPromptRef.current = null;
+      setIsStandalone(true);
+      setInstallOpen(false);
+    };
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = async () => {
+    const prompt = installPromptRef.current;
+    if (prompt) {
+      try {
+        await prompt.prompt();
+        const { outcome } = await prompt.userChoice;
+        installPromptRef.current = null;
+        if (outcome === "accepted") setIsStandalone(true);
+        return;
+      } catch {
+        installPromptRef.current = null;
+      }
+    }
+    setInstallOpen(true);
+  };
 
   // khởi tạo: lựa chọn, ghi chú, danh sách được chia sẻ, service worker
   useEffect(() => {
@@ -283,14 +353,26 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
             Ốc Photography
           </a>
 
-          <button
-            type="button"
-            onClick={() => setShareOpen(true)}
-            aria-label="Chia sẻ album"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/30 bg-black/30 backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
-          >
-            <Share2 size={14} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              aria-label="Chia sẻ album"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/30 bg-black/30 backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
+            >
+              <Share2 size={14} />
+            </button>
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={handleInstallClick}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/35 bg-black/30 px-3.5 py-2 text-xs font-semibold tracking-wide backdrop-blur-md transition-colors hover:border-white/80 hover:bg-black/50"
+              >
+                <Smartphone size={13} />
+                Lưu ra màn hình
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Editorial hero copy */}
@@ -491,6 +573,7 @@ export default function Gallery({ slug, meta, data }: { slug: string; meta: Meta
 
       {dl && <DownloadModal slug={slug} title={dl.title} ids={dl.ids} byId={byId} onClose={() => setDl(null)} />}
       {shareOpen && <ShareModal url={albumUrl} title={meta.title} onClose={() => setShareOpen(false)} />}
+      {installOpen && <InstallModal url={albumUrl} title={meta.title} onClose={() => setInstallOpen(false)} />}
     </div>
   );
 }
@@ -1528,6 +1611,158 @@ function ShareModal({ url, title, onClose }: { url: string; title: string; onClo
             </button>
           )}
         </div>
+      </div>
+    </Sheet>
+  );
+}
+
+/* ------------------------------ Install / Shortcut guide ------------------------------ */
+function StepRow({ n, children }: { n: number; children: React.ReactNode }) {
+  return (
+    <li className="flex items-start gap-3 rounded-2xl border border-fg/10 bg-bg/60 px-4 py-3 text-[15px] leading-relaxed text-fg/90">
+      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-bold text-accent-fg">
+        {n}
+      </span>
+      <span className="min-w-0 flex-1">{children}</span>
+    </li>
+  );
+}
+
+const InlineIcon = ({ children }: { children: React.ReactNode }) => (
+  <span className="mx-1 inline-flex h-6 w-6 items-center justify-center rounded-md border border-fg/20 bg-surface align-middle text-fg">
+    {children}
+  </span>
+);
+
+function InstallModal({ url, title, onClose }: { url: string; title: string; onClose: () => void }) {
+  const env = useMemo(() => detectInstallEnv(), []);
+  const [copied, setCopied] = useState(false);
+
+  const copyLink = async () => {
+    await navigator.clipboard.writeText(url).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <Sheet title="Lưu album ra màn hình chính" onClose={onClose}>
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-5">
+        {/* Xem trước biểu tượng ngoài màn hình điện thoại */}
+        <div className="flex items-center gap-3.5 rounded-2xl border border-fg/10 bg-bg/70 p-3.5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/apple-touch-icon.png"
+            alt="Ốc Photography"
+            className="h-14 w-14 shrink-0 rounded-[14px] shadow-md ring-1 ring-white/10"
+          />
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold text-fg">{title}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
+              Tạo biểu tượng ngay ngoài màn hình điện thoại để mở xem lại bất cứ lúc nào, không cần tìm lại tin nhắn.
+            </p>
+          </div>
+        </div>
+
+        {(env === "inapp-ios" || env === "inapp-android") && (
+          <>
+            <p className="rounded-2xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm leading-relaxed text-amber-200">
+              Bạn đang mở trong <b>Zalo / Facebook</b> nên chưa lưu thẳng ra màn hình được. Hãy mở sang trình duyệt theo 2 bước:
+            </p>
+            <ol className="space-y-2.5">
+              <StepRow n={1}>
+                Bấm dấu
+                <InlineIcon>{env === "inapp-ios" ? <MoreHorizontal size={15} /> : <MoreVertical size={15} />}</InlineIcon>
+                ở góc trên bên phải màn hình.
+              </StepRow>
+              <StepRow n={2}>
+                Chọn <b>{env === "inapp-ios" ? "Mở bằng Safari" : "Mở bằng trình duyệt (Chrome)"}</b>, rồi bấm lại nút <b>Lưu ra màn hình</b> là xong.
+              </StepRow>
+            </ol>
+            <button
+              type="button"
+              onClick={copyLink}
+              className="flex w-full items-center justify-center gap-2 rounded-full border border-fg/25 py-3 text-sm font-semibold transition-colors hover:border-fg"
+            >
+              {copied ? <Check size={16} /> : <Link2 size={16} />} {copied ? "Đã chép link album" : "Chép link để dán vào trình duyệt"}
+            </button>
+          </>
+        )}
+
+        {env === "ios-safari" && (
+          <ol className="space-y-2.5">
+            <StepRow n={1}>
+              Bấm nút <b>Chia sẻ</b>
+              <InlineIcon><Share size={14} /></InlineIcon>
+              ở thanh dưới cùng màn hình.
+            </StepRow>
+            <StepRow n={2}>
+              Kéo xuống chọn <b>Thêm vào MH chính</b>
+              <InlineIcon><SquarePlus size={14} /></InlineIcon>.
+            </StepRow>
+            <StepRow n={3}>
+              Bấm chữ <b>Thêm</b> ở góc trên bên phải là xong.
+            </StepRow>
+          </ol>
+        )}
+
+        {env === "ios-other" && (
+          <>
+            <ol className="space-y-2.5">
+              <StepRow n={1}>
+                Bấm nút <b>Chia sẻ</b>
+                <InlineIcon><Share size={14} /></InlineIcon>
+                ở góc trên bên phải thanh địa chỉ.
+              </StepRow>
+              <StepRow n={2}>
+                Chọn <b>Thêm vào màn hình chính</b>
+                <InlineIcon><SquarePlus size={14} /></InlineIcon>
+                rồi bấm <b>Thêm</b>.
+              </StepRow>
+            </ol>
+            <button
+              type="button"
+              onClick={copyLink}
+              className="flex w-full items-center justify-center gap-2 rounded-full border border-fg/25 py-3 text-sm font-semibold transition-colors hover:border-fg"
+            >
+              {copied ? <Check size={16} /> : <Link2 size={16} />} {copied ? "Đã chép link" : "Chép link để mở bằng Safari"}
+            </button>
+          </>
+        )}
+
+        {env === "android" && (
+          <ol className="space-y-2.5">
+            <StepRow n={1}>
+              Bấm dấu <b>ba chấm</b>
+              <InlineIcon><MoreVertical size={15} /></InlineIcon>
+              ở góc trên bên phải trình duyệt.
+            </StepRow>
+            <StepRow n={2}>
+              Chọn <b>Thêm vào màn hình chính</b> (hoặc <b>Cài đặt ứng dụng</b>).
+            </StepRow>
+            <StepRow n={3}>
+              Bấm <b>Cài đặt / Thêm</b> là xong.
+            </StepRow>
+          </ol>
+        )}
+
+        {env === "desktop" && (
+          <div className="flex flex-col items-center gap-3.5 py-2 text-center">
+            <div className="rounded-2xl bg-white p-3.5 shadow-sm">
+              <QRCodeSVG value={url} size={180} />
+            </div>
+            <p className="max-w-xs text-sm leading-relaxed text-muted">
+              Quét mã QR bằng camera điện thoại để mở album và bấm <b className="text-fg">Lưu ra màn hình</b>.
+            </p>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-full rounded-full bg-accent py-3 text-sm font-semibold text-accent-fg transition-opacity hover:opacity-90"
+        >
+          Đã hiểu
+        </button>
       </div>
     </Sheet>
   );

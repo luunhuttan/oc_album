@@ -15,7 +15,13 @@ export async function generateMetadata({ params }: { params: { slug: string } })
     description: a.subtitle,
     manifest: `/api/manifest/${params.slug}`,
     appleWebApp: { capable: true, title: a.title, statusBarStyle: "black-translucent" },
-    icons: { apple: `/api/icon/${params.slug}?s=192` },
+    icons: {
+      icon: [
+        { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+        { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+      ],
+      apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+    },
     robots: { index: false, follow: false },
   };
 }

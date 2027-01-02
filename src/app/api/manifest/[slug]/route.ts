@@ -6,8 +6,8 @@ export const dynamic = "force-dynamic";
 export async function GET(_: Request, { params }: { params: { slug: string } }) {
   const a = await getAlbumConfig(params.slug);
   if (!a) return new NextResponse("Not found", { status: 404 });
-  const icon = (s: number) => ({
-    src: `/api/icon/${params.slug}?s=${s}`,
+  const icon = (s: 192 | 512) => ({
+    src: `/icon-${s}.png`,
     sizes: `${s}x${s}`,
     type: "image/png",
     purpose: "any",
@@ -20,8 +20,8 @@ export async function GET(_: Request, { params }: { params: { slug: string } }) 
       start_url: `/${params.slug}`,
       scope: `/${params.slug}`,
       display: "standalone",
-      background_color: "#0d0d0d",
-      theme_color: "#0d0d0d",
+      background_color: "#0c0b0a",
+      theme_color: "#0c0b0a",
       icons: [icon(192), icon(512)],
     },
     { headers: { "Content-Type": "application/manifest+json", "Cache-Control": "public, max-age=3600" } }
